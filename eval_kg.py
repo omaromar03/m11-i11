@@ -40,13 +40,59 @@ def load_fixture():
 
 def run() -> Tuple[float, list]:
     """Run the harness end-to-end. Returns (exact_match_rate, per_question_results)."""
-    # TODO: implement per the methodology.
-    # Steps:
-    #   1. Load the fixture.
-    #   2. For each question, POST /kg/query with {"question": q}.
-    #   3. If the response is 422 with UnsupportedQueryError, mark the question
-    #      "excluded" -- do not count it in the denominator.
-    #   4. Otherwise, read the returned cypher field, normalize both predicted
-    #      and gold via lib.cypher_normalizer.normalize_cypher, compare.
-    #   5. Aggregate exact-match rate = matched / (total - excluded).
-    raise NotImplementedError
+    fixture = load_fixture()
+    per_question_results = []
+    matched = 0
+    supported = 0
+
+    for row in fixture:
+        response = httpx.post(
+            API_URL.rstrip("/") + "/kg/query",
+            json={"question": row["question"]},
+            timeout=30.0,
+        )
+        result = {
+            "question_id": row["question_id"],
+            "question": row["question"],
+            "gold": row["gold_cypher"],
+            "prediction": "",
+            "normalized_gold": normalize_cypher(row["gold_cypher"]),
+            "normalized_prediction": "",
+            "excluded": False,
+            "match": False,
+            "status_code": response.status_code,
+        }
+
+        if response.status_code == 422:
+            detail = response.json().get("detail", {})
+            reason = detail.get("reason") if isinstance(detail, dict) else ""
+            if reason == "UnsupportedQueryError":
+                result["excluded"] = True
+                result["prediction"] = "UnsupportedQueryError"
+                per_question_results.append(result)
+                continue
+
+        if response.status_code >= 500:
+            result["prediction"] = f"HTTP {response.status_code}"
+            supported += 1
+            per_question_results.append(result)
+            continue
+
+        response.raise_for_status()
+        predicted = response.json().get("cypher", "")
+        normalized_prediction = normalize_cypher(predicted)
+        is_match = normalized_prediction == result["normalized_gold"]
+
+        supported += 1
+        matched += 1 if is_match else 0
+        result.update(
+            {
+                "prediction": predicted,
+                "normalized_prediction": normalized_prediction,
+                "match": is_match,
+            }
+        )
+        per_question_results.append(result)
+
+    exact_match_rate = matched / supported if supported else 0.0
+    return exact_match_rate, per_question_results
