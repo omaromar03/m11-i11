@@ -42,12 +42,44 @@ def load_fixture():
 
 def run() -> Tuple[float, list]:
     """Run the harness end-to-end. Returns (grounding_rate, per_question_results)."""
-    # TODO: implement per the methodology.
-    # Steps:
-    #   1. Load the fixture.
-    #   2. For each question, POST /rag/answer with the question and k.
-    #   3. Check is_decline first; if True, exclude from denominator.
-    #   4. Otherwise, gather the candidate_ids from the response's
-    #      `retrieved` field, call lib.grounding_scorer.is_grounded.
-    #   5. Aggregate grounding_rate = grounded / (total - declined).
-    raise NotImplementedError
+    fixture = load_fixture()
+    per_question_results = []
+    grounded_count = 0
+    answered_count = 0
+
+    for row in fixture:
+        response = httpx.post(
+            API_URL.rstrip("/") + "/rag/answer",
+            json={"question": row["question"], "k": row.get("k", 4)},
+            timeout=60.0,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        candidate_ids = [
+            item.get("chunk_id") for item in payload.get("retrieved", [])
+            if isinstance(item, dict)
+        ]
+        declined = is_decline(payload)
+        grounded = False if declined else is_grounded(payload, candidate_ids)
+
+        if not declined:
+            answered_count += 1
+            grounded_count += 1 if grounded else 0
+
+        per_question_results.append(
+            {
+                "question_id": row["question_id"],
+                "question": row["question"],
+                "k": row.get("k", 4),
+                "gold": row.get("gold_citation_chunk_ids", []),
+                "prediction": payload.get("citations", []),
+                "answer": payload.get("answer", ""),
+                "candidate_ids": candidate_ids,
+                "declined": declined,
+                "grounded": grounded,
+                "pass": declined or grounded,
+            }
+        )
+
+    grounding_rate = grounded_count / answered_count if answered_count else 0.0
+    return grounding_rate, per_question_results
